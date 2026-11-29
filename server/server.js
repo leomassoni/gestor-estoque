@@ -10,6 +10,7 @@ const { registerManualProductionCancellationRoutes } = require('./manualProducti
 const { registerSalesImportRoutes } = require('./salesImports')
 const { registerUserManagementRoutes } = require('./userManagement')
 const { assertInventorySessionWritable, lockInventoryRow, deleteInventorySessionWithAudit } = require('./inventorySessionSafety')
+const { registerInventoryCenterCorrectionRoute } = require('./inventoryCenterCorrection')
 const {
   createBillingAccessMiddleware,
   createTrialSubscriptionForCompany,
@@ -455,6 +456,7 @@ app.post('/api/auth/login', async (request, response) => {
 })
 
 app.use('/api', requireApiAuth)
+registerInventoryCenterCorrectionRoute(app, prisma, requireSystemAdmin)
 if (billingEnabled) {
   app.use('/api', createBillingAccessMiddleware(prisma))
 }
