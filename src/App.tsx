@@ -19,6 +19,7 @@ import { buildCurrentSalesMinimumDemandRows } from './domain/salesMinimumDemand'
 import { recalculateSalesMinimumsAfterSheetSave } from './domain/salesMinimumRecalculation'
 import { planProductionRequisitionShortages } from './domain/productionRequisitionPlanner'
 import { getUncoveredProductionQuantity } from './domain/productionDemand'
+import { canExpandUnroutedPreparationDemand } from './domain/unroutedPreparationDemand'
 import { calculateRequisitionPackageQuantities } from './domain/requisitionPackageQuantity'
 import { resolveSalesImportIdentifier } from './domain/salesImportIdentifiers'
 import { MasterOverviewPanel } from './components/MasterOverviewPanel'
@@ -23852,28 +23853,41 @@ export default function App() {
 
     const distributorPurchaseDemandLines = buildDistributorPurchaseDemandDraftLines(center)
 
-	    if (!center.isProducer) {
-	      return normalizeProductPackageRequisitionLines(mergeRequisitionLines([...baseLines, ...distributorPurchaseDemandLines]))
-	        .filter((line) => includeZeroSuggestions || (parseDecimal(line.requestedQuantity) ?? 0) > 0)
-	        .sort((a, b) => a.itemName.localeCompare(b.itemName, 'pt-BR'))
-	    }
-
     const demandContext = buildPreparationDemandContext(center, center.companyId, { includeExternalUseMinimum: false })
     const producedSheets = demandContext?.producedSheets ?? []
+    const unroutedPreparationMinimumSheets = technicalSheets.filter((sheet) => {
+      if (!sheet.isActive || !isTechnicalSheetVisibleForCompany(sheet, center.companyId) ||
+          !isTechnicalSheetStockTracked(sheet, products) ||
+          isTechnicalSheetGeneratedByproduct(sheet.id, technicalSheets) ||
+          !canExpandUnroutedPreparationDemand(sheet, center.id) ||
+          getTechnicalSheetProducerCenterCandidates(sheet, center).length > 0) return false
+      const entry = findStockCenterMinimumEntry(center.minimumStocks, {
+        kind: 'PREPARO', technicalSheetId: sheet.id, productId: sheet.productId, serviceItemId: '', packageId: null,
+      })
+      return getMinimumUseQuantityValue(entry) + (parseDecimal(getRealMinimumQuantityText(entry)) ?? 0) > 0
+    })
 
     const productionShortageLines = planProductionRequisitionShortages({
-      sheets: producedSheets,
+      sheets: [...producedSheets, ...unroutedPreparationMinimumSheets],
       availableByKey: buildAvailableInventoryByAggregationKeyForCenter(center.id),
       reservedByKey: directProductMinimumByAggregationKey,
       priority: (sheet) => demandContext?.computePriority(sheet.id) ?? 0,
       stockKey: (sheet) => buildInventoryAggregationKey({
         kind: 'PREPARO', technicalSheetId: sheet.id, productId: '', serviceItemId: '',
       }),
-      directRequiredQuantity: (sheet) =>
-        (demandContext?.useMinimumBySheetId.get(sheet.id) ?? 0) +
-        (demandContext?.realMinimumBySheetId.get(sheet.id) ?? 0) +
-        (demandContext?.operationalDemandBySheetId.get(sheet.id) ?? 0) +
-        (demandContext?.computeByproductSourceDemand(sheet.id) ?? 0),
+      directRequiredQuantity: (sheet) => {
+        if (demandContext?.sheetById.has(sheet.id)) {
+          return (demandContext.useMinimumBySheetId.get(sheet.id) ?? 0) +
+            (demandContext.realMinimumBySheetId.get(sheet.id) ?? 0) +
+            (demandContext.operationalDemandBySheetId.get(sheet.id) ?? 0) +
+            demandContext.computeByproductSourceDemand(sheet.id)
+        }
+        const entry = findStockCenterMinimumEntry(center.minimumStocks, {
+          kind: 'PREPARO', technicalSheetId: sheet.id, productId: sheet.productId, serviceItemId: '', packageId: null,
+        })
+        return (getMinimumUseQuantityValue(entry) + (parseDecimal(getRealMinimumQuantityText(entry)) ?? 0)) *
+          getStockCenterBaseQuantity(sheet)
+      },
       expandShortage: (sheet, shortage, availableByKey) =>
         buildManualProductionShortageLines(center, sheet, shortage, { availableByAggregationKey: availableByKey }).shortageLines,
     })
@@ -28744,6 +28758,14 @@ export default function App() {
             }
 
             if (!producerCenter) {
+              if (canExpandUnroutedPreparationDemand(dependencySheet, stockCenter.id) &&
+                  getTechnicalSheetProducerCenterCandidates(dependencySheet, stockCenter).length === 0 &&
+                  !isTechnicalSheetGeneratedByproduct(dependencySheet.id, technicalSheets) &&
+                  [...dependencySheet.ingredients, ...dependencySheet.garnishIngredients].some((item) => item.isActive)) {
+                consumeOrRegisterShortage(dependencySheet, shortageQuantity, sourceCenterId, nextVisiting)
+              } else {
+                addPreparationShortageLine(dependencySheet, shortageQuantity, existingLine, lineKey, null)
+              }
               return
             }
 
