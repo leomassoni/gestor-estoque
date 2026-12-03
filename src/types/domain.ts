@@ -398,6 +398,7 @@ export type TechnicalSheetRecord = {
   harmonization: string
   preparationMode: string
   preparationLeadTimeDays: string
+  preparationDurationSeconds?: number | null
   shelfLifeRoom: string
   shelfLifeRefrigerated: string
   shelfLifeFrozen: string
@@ -1324,6 +1325,12 @@ export type StockReportColumnKey =
   | 'quantity'
   | 'yieldExpected'
   | 'yieldDifference'
+  | 'productionStartedAt'
+  | 'productionFinishedAt'
+  | 'plannedDuration'
+  | 'actualDuration'
+  | 'durationVariance'
+  | 'averageDuration'
   | 'ph'
   | 'brix'
   | 'position'
@@ -1365,6 +1372,12 @@ export type StockReportRow = {
   quantity: string
   yieldExpected?: string
   yieldDifference?: string
+  productionStartedAt?: string
+  productionFinishedAt?: string
+  plannedDuration?: string
+  actualDuration?: string
+  durationVariance?: string
+  averageDuration?: string
   ph?: string
   brix?: string
   position?: string

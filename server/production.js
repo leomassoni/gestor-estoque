@@ -1,5 +1,6 @@
 const productionLock = 194619801
 const { isStockDateKey } = require('./inventoryLedger')
+const { getLegacyPreparationDurationSeconds, getEffectivePreparationDurationSeconds } = require('./preparationDuration')
 
 function productionKey(draft) {
   return `${draft.companyId}:${draft.centerId}:${draft.sheetId}:${draft.startedAt}`
@@ -163,6 +164,25 @@ async function cancelStartMovement(tx, draft, operation, auth, serialize, parseD
 function registerProductionRoutes(app, prisma, helpers) {
   const { normalizeProductionDraftPayload, normalizeInventoryCountSessionPayload, normalizeInventoryCountPayload,
     serializeBigIntForJson: serialize, userCanAccessCompany, parseDecimal } = helpers
+  app.get('/api/production-operations', async (request, response) => {
+    const companyId = Number(request.query.companyId)
+    if (!Number.isSafeInteger(companyId) || companyId <= 0) {
+      response.status(400).json({ error: 'Empresa invalida.' })
+      return
+    }
+    if (request.auth.kind !== 'systemAdmin' && !userCanAccessCompany(request.auth.user, companyId)) {
+      response.status(403).json({ error: 'Sem permissao para esta empresa.' })
+      return
+    }
+    const operations = await prisma.appProductionOperationRecord.findMany({
+      where: { companyId, status: 'FINISHED' },
+      select: { key: true, companyId: true, centerId: true, sheetId: true, status: true,
+        startedAtServer: true, finishedAtServer: true, plannedDurationSeconds: true,
+        plannedDurationSource: true, outputRecordId: true },
+      orderBy: { finishedAtServer: 'desc' },
+    })
+    response.json({ productionOperations: operations })
+  })
   app.post('/api/production-transitions/:phase', async (request, response) => {
     try {
       const phase = request.params.phase
@@ -271,6 +291,23 @@ function registerProductionRoutes(app, prisma, helpers) {
         }
         if (phase === 'finish' && records.length === 0) fail('Informe o rendimento final da producao.', 400)
         const movement = await saveMovement(tx, draft, session, records, serialize)
+        const startedAtServer = phase === 'start' ? new Date() : null
+        const finishedAtServer = phase === 'finish' ? new Date() : null
+        const snapshotSheet = phase === 'start'
+          ? await tx.appTechnicalSheetRecord.findUnique({ where: { id: draft.sheetId },
+            select: { preparationDurationSeconds: true, preparationLeadTimeDays: true } })
+          : null
+        const plannedDurationSeconds = snapshotSheet ? getEffectivePreparationDurationSeconds(snapshotSheet) : null
+        const plannedDurationSource = snapshotSheet
+          ? Number.isInteger(snapshotSheet.preparationDurationSeconds) && snapshotSheet.preparationDurationSeconds > 0
+            ? 'DECLARED'
+            : getLegacyPreparationDurationSeconds(snapshotSheet.preparationLeadTimeDays) !== null
+              ? 'LEGACY_DAYS' : 'DEFAULT'
+          : null
+        const outputRecordId = phase === 'finish'
+          ? movement.records.find((record) => record.technicalSheetId === draft.sheetId &&
+            record.recipientLabel === 'PRODUCAO CONFIRMADA')?.id ?? null
+          : null
         let savedDraft = existing
         if (phase === 'start') {
           const [maxDraft, maxOperation] = await Promise.all([
@@ -291,8 +328,12 @@ function registerProductionRoutes(app, prisma, helpers) {
         await tx.appProductionOperationRecord.upsert({ where: { key }, create: {
           key, companyId: draft.companyId, centerId: draft.centerId, sheetId: draft.sheetId,
           draftId: savedDraft.draftId, status: phase === 'start' ? 'STARTED' : 'FINISHED',
+          startedAtServer, finishedAtServer, plannedDurationSeconds, plannedDurationSource, outputRecordId,
           [phase === 'start' ? 'startResult' : 'finishResult']: payload,
         }, update: { status: phase === 'start' ? 'STARTED' : 'FINISHED',
+          ...(phase === 'start'
+            ? { startedAtServer, plannedDurationSeconds, plannedDurationSource }
+            : { finishedAtServer, outputRecordId }),
           [phase === 'start' ? 'startResult' : 'finishResult']: payload } })
         await auditProduction(tx, draft, phase, movement, request.auth)
         return payload

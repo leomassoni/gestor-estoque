@@ -64,9 +64,10 @@ try {
     minimumStocks: [], salesImportSettings: {},
   } })
   const blankFields = 'companyProductId family subfamily densitySampleVolume densitySampleWeight yieldDifferenceDestination yieldDifferenceByproductName targetPh targetBrix colorTagOne colorTagTwo desiredCmvPercentage dilutionRatePercentage imageDataUrl finalSalePrice flavorSweet flavorSour flavorBitter flavorSalty flavorUmami storytelling salesArguments harmonization preparationMode preparationLeadTimeDays shelfLifeRoom shelfLifeRefrigerated shelfLifeFrozen'.split(' ')
-  await db.appTechnicalSheetRecord.upsert({ where: { id: 999 }, update: { targetPh: '', targetBrix: '',
+  await db.appTechnicalSheetRecord.upsert({ where: { id: 999 }, update: { targetPh: '', targetBrix: '', preparationDurationSeconds: 15,
     ingredients: [{ id: 1, isActive: true, productId: 'TESTE-PRODUTO' }] }, create: {
     ...Object.fromEntries(blankFields.map((name) => [name, ''])), id: 999, companyId: 999, ownerCompanyId: 999,
+    preparationDurationSeconds: 15,
     sharedCompanyIds: [], kind: 'PREPARO', productId: 'TESTE-PREPARO', name: 'TESTE PRODUCAO', sectors: [],
     outputQuantity: '1000', outputUnit: 'MILLILITER', portionSize: '1000', flavorProfileRatings: {},
     productionCenters: [{ stockCenterId: 999 }], supplyRoutes: [],
@@ -89,9 +90,13 @@ try {
   assert.equal(await db.appInventoryCountRecord.count({ where: { companyId: 999 } }), 2)
   const savedDraft = starts[0].data.draft
   assert(savedDraft.consumptionSessionId)
+  const startedOperation = await db.appProductionOperationRecord.findUnique({ where: { key: `999:999:999:${draft.startedAt}` } })
+  assert(startedOperation.startedAtServer instanceof Date)
+  assert.equal(startedOperation.plannedDurationSeconds, 15)
+  assert.equal(startedOperation.plannedDurationSource, 'DECLARED')
   console.log('PASS inicio concorrente e repetido baixa insumos uma unica vez')
   const finishBody = { draft: savedDraft, session, records: [makeRecord('1.000', true)] }
-  await db.appTechnicalSheetRecord.update({ where: { id: 999 }, data: { targetPh: '3,5', targetBrix: '25' } })
+  await db.appTechnicalSheetRecord.update({ where: { id: 999 }, data: { targetPh: '3,5', targetBrix: '25', preparationDurationSeconds: 3600 } })
   assert.equal((await request('production-transitions/finish', finishBody)).status, 400)
   await db.appTechnicalSheetRecord.update({ where: { id: 999 }, data: { targetPh: '', targetBrix: '' } })
   const invalid = await request('production-transitions/finish', { ...finishBody, records: [makeRecord('0', true)] })
@@ -100,6 +105,17 @@ try {
   const finishes = await Promise.all([request('production-transitions/finish', finishBody), request('production-transitions/finish', finishBody)])
   finishes.forEach((r) => assert.equal(r.status, 200, JSON.stringify(r.data)))
   assert.equal(finishes[0].data.movement.records[0].id, finishes[1].data.movement.records[0].id)
+  const finishedOperation = await db.appProductionOperationRecord.findUnique({ where: { key: `999:999:999:${draft.startedAt}` } })
+  assert(finishedOperation.finishedAtServer instanceof Date)
+  assert(finishedOperation.finishedAtServer >= finishedOperation.startedAtServer)
+  assert.equal(finishedOperation.plannedDurationSeconds, 15)
+  assert.equal(finishedOperation.outputRecordId, finishes[0].data.movement.records[0].id)
+  assert.equal((await request('production-operations?companyId=999', undefined, 'GET', false)).status, 401)
+  const timingResponse = await request('production-operations?companyId=999', undefined, 'GET')
+  assert.equal(timingResponse.status, 200)
+  assert(timingResponse.data.productionOperations.some((operation) =>
+    operation.key === finishedOperation.key && operation.plannedDurationSeconds === 15 &&
+    operation.outputRecordId === finishedOperation.outputRecordId))
   assert.equal(await db.appInventoryCountRecord.count({ where: { companyId: 999 } }), 3)
   assert.equal(await db.appProductionDraftRecord.count({ where: { companyId: 999 } }), 0)
   assert.equal(await db.appAuditLogRecord.count({ where: { companyId: 999 } }), 2)

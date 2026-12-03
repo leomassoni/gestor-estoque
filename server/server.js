@@ -6,6 +6,7 @@ const express = require('express')
 const cors = require('cors')
 const { PrismaClient } = require('@prisma/client')
 const { registerProductionRoutes, saveProductionDraft, lockedTransaction, nextInventoryMovementId } = require('./production')
+const { maxPreparationDurationSeconds } = require('./preparationDuration')
 const { registerManualProductionCancellationRoutes } = require('./manualProductionCancellation')
 const { registerSalesImportRoutes } = require('./salesImports')
 const { registerUserManagementRoutes } = require('./userManagement')
@@ -36,6 +37,19 @@ const stockCentersStorageKey = 'gestor-estoque:stock-centers'
 const productsStorageKey = 'gestor-estoque:products'
 const serviceItemsStorageKey = 'gestor-estoque:service-items'
 const technicalSheetsStorageKey = 'gestor-estoque:technical-sheets'
+
+async function requiresPreparationDurationClient(companyId) {
+  if (!Number.isInteger(companyId)) return false
+  const sheet = await prisma.appTechnicalSheetRecord.findFirst({
+    where: {
+      kind: 'PREPARO', isActive: true,
+      preparationDurationSeconds: { lt: 86400 },
+      OR: [{ ownerCompanyId: companyId }, { companyId }, { sharedCompanyIds: { has: companyId } }],
+    },
+    select: { id: true },
+  })
+  return sheet !== null
+}
 const requisitionsStorageKey = 'gestor-estoque:requisitions'
 const requisitionNotificationsStorageKey = 'gestor-estoque:requisition-notifications'
 const manualProductionRequestsStorageKey = 'gestor-estoque:manual-production-requests'
@@ -89,6 +103,7 @@ const technicalSheetListSelect = {
   harmonization: true,
   preparationMode: true,
   preparationLeadTimeDays: true,
+  preparationDurationSeconds: true,
   shelfLifeRoom: true,
   shelfLifeRefrigerated: true,
   shelfLifeFrozen: true,
@@ -1204,6 +1219,10 @@ app.post('/api/stock-centers', async (request, response) => {
     response.status(400).json({ error: 'Payload de centro de estoque invalido.' })
     return
   }
+  if (await requiresPreparationDurationClient(stockCenter.companyId) && request.get('x-preparation-duration-version') !== '1') {
+    response.status(409).json({ error: 'Atualize a pagina para editar centros e minimos com tempos de preparo inferiores a 24h.' })
+    return
+  }
 
   const saved = await prisma.appStockCenterRecord.upsert({
     where: { id: stockCenter.id },
@@ -1218,6 +1237,10 @@ app.put('/api/stock-centers/:id', async (request, response) => {
   const stockCenter = normalizeStockCenterPayload({ ...request.body, id: stockCenterId })
   if (stockCenterId === null || !stockCenter) {
     response.status(400).json({ error: 'Payload de centro de estoque invalido.' })
+    return
+  }
+  if (await requiresPreparationDurationClient(stockCenter.companyId) && request.get('x-preparation-duration-version') !== '1') {
+    response.status(409).json({ error: 'Atualize a pagina para editar centros e minimos com tempos de preparo inferiores a 24h.' })
     return
   }
 
@@ -2406,7 +2429,15 @@ app.post('/api/technical-sheets', async (request, response) => {
 
 app.put('/api/technical-sheets/:id', async (request, response) => {
   const technicalSheetId = parseIntegerParam(request.params.id)
-  const technicalSheet = normalizeTechnicalSheetPayload({ ...request.body, id: technicalSheetId })
+  const existingSheet = technicalSheetId === null ? null : await prisma.appTechnicalSheetRecord.findUnique({ where: { id: technicalSheetId } })
+  const hasDurationField = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'preparationDurationSeconds')
+  if (existingSheet && existingSheet.preparationDurationSeconds !== null && !hasDurationField &&
+      request.body?.preparationLeadTimeDays !== existingSheet.preparationLeadTimeDays) {
+    response.status(409).json({ error: 'Esta ficha usa o novo tempo de preparo. Atualize a pagina antes de editar.' })
+    return
+  }
+  const technicalSheet = normalizeTechnicalSheetPayload({ ...request.body, id: technicalSheetId,
+    preparationDurationSeconds: hasDurationField ? request.body.preparationDurationSeconds : existingSheet?.preparationDurationSeconds ?? null })
   if (technicalSheetId === null || !technicalSheet) {
     response.status(400).json({ error: 'Payload de ficha tecnica invalido.' })
     return
@@ -5708,6 +5739,9 @@ function normalizeTechnicalSheetPayload(value) {
     typeof sheet.flavorUmami !== 'string' ||
     typeof sheet.storytelling !== 'string' ||
     typeof sheet.preparationMode !== 'string' ||
+    (sheet.preparationDurationSeconds != null &&
+      (!Number.isInteger(sheet.preparationDurationSeconds) || sheet.preparationDurationSeconds <= 0 ||
+        sheet.preparationDurationSeconds > maxPreparationDurationSeconds)) ||
     typeof sheet.shelfLifeRoom !== 'string' ||
     typeof sheet.shelfLifeRefrigerated !== 'string' ||
     typeof sheet.shelfLifeFrozen !== 'string' ||
@@ -5838,6 +5872,7 @@ function normalizeTechnicalSheetPayload(value) {
     harmonization: typeof sheet.harmonization === 'string' ? sheet.harmonization : '',
     preparationMode: sheet.preparationMode,
     preparationLeadTimeDays: typeof sheet.preparationLeadTimeDays === 'string' ? sheet.preparationLeadTimeDays : '',
+    preparationDurationSeconds: sheet.preparationDurationSeconds ?? null,
     shelfLifeRoom: sheet.shelfLifeRoom,
     shelfLifeRefrigerated: sheet.shelfLifeRefrigerated,
     shelfLifeFrozen: sheet.shelfLifeFrozen,

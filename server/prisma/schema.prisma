@@ -711,6 +711,11 @@ model AppProductionOperationRecord {
   status     String
   startResult Json?
   finishResult Json?
+  startedAtServer DateTime?
+  finishedAtServer DateTime?
+  plannedDurationSeconds Int?
+  plannedDurationSource String?
+  outputRecordId Int?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -996,6 +1001,7 @@ model AppTechnicalSheetRecord {
   harmonization         String
   preparationMode       String
   preparationLeadTimeDays String
+  preparationDurationSeconds Int?
   shelfLifeRoom         String
   shelfLifeRefrigerated String
   shelfLifeFrozen       String

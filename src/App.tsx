@@ -25,6 +25,19 @@ import { resolveSalesImportIdentifier } from './domain/salesImportIdentifiers'
 import { MasterOverviewPanel } from './components/MasterOverviewPanel'
 import type { MasterAuditViewState } from './components/MasterAuditPanel'
 import { PreparationModeInput } from './components/PreparationModeInput'
+import { PreparationDurationInput } from './components/PreparationDurationInput'
+import { buildProductionTimingByOutputId, type ProductionOperationTimingRecord } from './domain/productionTimingReport'
+import { buildGlobalStockReportRows } from './domain/stockReportAggregation'
+import {
+  calculatePreparationLeadTimeDemand,
+  defaultPreparationDurationSeconds,
+  formatMinimumSuggestionQuantity,
+  formatPreparationDuration,
+  getDeclaredPreparationDurationSeconds,
+  getEffectivePreparationDurationSeconds,
+  getPreparationDurationInput,
+  resolvePreparationDurationForSave,
+} from './domain/preparationDuration'
 import { PreparationStorageRecipientsPanel } from './components/PreparationStorageRecipientsPanel'
 import { getServiceItemSizeFieldLabel, preservePreparationCountQuantity } from './domain/preparationContainers'
 import { useServiceItemCatalog } from './hooks/useServiceItemCatalog'
@@ -478,7 +491,7 @@ const technicalSheetConfigurationFieldDefinitions: Array<{
   { key: 'salesArguments', label: 'Argumentos de venda', kinds: ['EXECUCAO'], block: 'Narrativa' },
   { key: 'harmonization', label: 'Harmonizacao', kinds: ['EXECUCAO'], block: 'Narrativa' },
   { key: 'preparationMode', label: 'Modo de preparo', kinds: ['PREPARO', 'PRODUTO_INTERNO', 'EXECUCAO'], block: 'Manipulacao' },
-  { key: 'preparationLeadTimeDays', label: 'Tempo de preparo (dias)', kinds: ['PREPARO', 'PRODUTO_INTERNO'], block: 'Manipulacao' },
+  { key: 'preparationLeadTimeDays', label: 'Tempo de preparo', kinds: ['PREPARO', 'PRODUTO_INTERNO'], block: 'Manipulacao' },
   { key: 'shelfLifeRoom', label: 'Validade in natura', kinds: ['PREPARO', 'PRODUTO_INTERNO'], block: 'Manipulacao' },
   { key: 'shelfLifeRefrigerated', label: 'Validade refrigerado', kinds: ['PREPARO', 'PRODUTO_INTERNO'], block: 'Manipulacao' },
   { key: 'shelfLifeFrozen', label: 'Validade congelado', kinds: ['PREPARO', 'PRODUTO_INTERNO'], block: 'Manipulacao' },
@@ -1061,6 +1074,12 @@ const stockReportColumnOptions: Array<[StockReportColumnKey, string]> = [
   ['quantity', 'Quantidade'],
   ['yieldExpected', 'Rendimento esperado'],
   ['yieldDifference', 'Diferenca de rendimento'],
+  ['productionStartedAt', 'Início confirmado'],
+  ['productionFinishedAt', 'Fim confirmado'],
+  ['plannedDuration', 'Prazo previsto'],
+  ['actualDuration', 'Intervalo realizado'],
+  ['durationVariance', 'Diferença do prazo'],
+  ['averageDuration', 'Média realizada'],
   ['ph', 'PH'],
   ['brix', 'Brix'],
   ['position', 'Posicao no momento'],
@@ -1098,6 +1117,12 @@ const defaultStockReportColumnVisibility: Record<StockReportColumnKey, boolean> 
   quantity: true,
   yieldExpected: true,
   yieldDifference: true,
+  productionStartedAt: true,
+  productionFinishedAt: true,
+  plannedDuration: true,
+  actualDuration: true,
+  durationVariance: true,
+  averageDuration: true,
   ph: true,
   brix: true,
   position: true,
@@ -1287,7 +1312,7 @@ const stockReportAllowedColumnsByTab: Record<StockReportTab, StockReportColumnKe
   REQUISICOES: ['main', 'date', 'center', 'family', 'status', 'quantity', 'totalCost', 'user'],
   TRANSFERENCIAS: ['main', 'date', 'center', 'internalId', 'companyId', 'packageId', 'kind', 'family', 'status', 'quantity', 'unit', 'position', 'unitCost', 'totalCost', 'user'],
   TRANSFERENCIAS_INTEREMPRESAS: ['date', 'requisition', 'main', 'internalId', 'companyId', 'kind', 'family', 'sourceCompany', 'sourceCenter', 'destinationCompany', 'destinationCenter', 'status', 'receipt', 'operation', 'recorded', 'quantity', 'unit', 'baseUnitCost', 'sharingFee', 'sharingUnitAddedCost', 'finalUnitCost', 'baseTotalCost', 'sharingTotalAddedCost', 'finalTotalCost', 'user'],
-  PRODUCOES: ['main', 'date', 'center', 'internalId', 'companyId', 'kind', 'family', 'status', 'yieldExpected', 'quantity', 'yieldDifference', 'unit', 'ph', 'brix', 'position', 'unitCost', 'totalCost', 'user'],
+  PRODUCOES: ['main', 'date', 'center', 'internalId', 'companyId', 'kind', 'family', 'status', 'yieldExpected', 'quantity', 'yieldDifference', 'unit', 'ph', 'brix', 'productionStartedAt', 'productionFinishedAt', 'plannedDuration', 'actualDuration', 'durationVariance', 'averageDuration', 'position', 'unitCost', 'totalCost', 'user'],
   OCORRENCIAS: ['main', 'date', 'center', 'status', 'operation', 'recorded', 'quantity', 'position', 'user'],
   PRODUTIVIDADE: ['main', 'date', 'center', 'status', 'operation', 'recorded', 'quantity', 'position', 'user'],
   MINIMO_REAL: ['main', 'date', 'center', 'internalId', 'companyId', 'kind', 'family', 'status', 'recorded', 'quantity', 'position', 'minimum', 'unit', 'unitCost', 'totalCost'],
@@ -2993,6 +3018,8 @@ export default function App() {
   const [stockReportSearch, setStockReportSearch] = useState('')
   const [stockReportStartDate, setStockReportStartDate] = useState('')
   const [stockReportEndDate, setStockReportEndDate] = useState('')
+  const [productionOperationTimings, setProductionOperationTimings] = useState<ProductionOperationTimingRecord[]>([])
+  const [productionTimingLoadError, setProductionTimingLoadError] = useState('')
   const [stockPositionReportScope, setStockPositionReportScope] = useState<StockPositionReportScope>('GLOBAL')
   const [stockPositionReportScopeValue, setStockPositionReportScopeValue] = useState(
     stockPositionReportScopeDefinitions[0]?.label ?? '',
@@ -5756,6 +5783,27 @@ export default function App() {
   const visibleProductionRows = productionTable.visibleRows
   const isStockReportSectionActive = activeSection === 'RelatoriosEstoque'
   const activeStockReportTab = isStockReportSectionActive ? stockReportTab : null
+  useEffect(() => {
+    if (activeStockReportTab !== 'PRODUCOES' || currentCompanyId === null) return
+    let cancelled = false
+    fetch(`/api/production-operations?companyId=${currentCompanyId}`, { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Falha ao consultar horários de produção (${response.status}).`)
+        return response.json()
+      })
+      .then((payload) => {
+        if (cancelled) return
+        setProductionOperationTimings(Array.isArray(payload.productionOperations) ? payload.productionOperations : [])
+        setProductionTimingLoadError('')
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setProductionOperationTimings([])
+          setProductionTimingLoadError(error instanceof Error ? error.message : 'Falha ao consultar horários de produção.')
+        }
+      })
+    return () => { cancelled = true }
+  }, [activeStockReportTab, currentCompanyId, inventoryCounts.length])
   const reportEligibleStockCenters = useMemo(
     () =>
       isStockReportSectionActive
@@ -6890,6 +6938,7 @@ export default function App() {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
+        'x-preparation-duration-version': '1',
         ...(options.allowSalesImportMinimumPrune ? { 'x-allow-sales-import-minimum-prune': 'true' } : {}),
       },
       body: JSON.stringify(
@@ -13147,7 +13196,7 @@ export default function App() {
               ? linkedProduct?.controlUnit ?? 'MILLILITER'
               : 'UNIT'
         const adoptedBaseQuantity = getStockCenterAdoptedMinimumEntryBaseQuantity(minimumEntry, technicalSheets, products)
-        const leadTimeDays = linkedSheet ? getTechnicalSheetPreparationLeadTimeDays(linkedSheet) : 0
+        const leadTimeSeconds = linkedSheet?.kind === 'PREPARO' ? getEffectivePreparationDurationSeconds(linkedSheet) : 0
 
         rows.push({
           id: `minimum-suggestion-${center.id}-${buildStockCenterMinimumEntryKey(minimumEntry)}`,
@@ -13180,13 +13229,13 @@ export default function App() {
             baseUnit: minimumEntry.kind === 'PRODUTO' ? linkedProduct?.controlUnit : undefined,
           }),
           position: '',
-          minimum: minimumEntry.kind === 'PREPARO' || minimumEntry.kind === 'PRODUTO_INTERNO' ? `${leadTimeDays} dia(s)` : '-',
+          minimum: linkedSheet?.kind === 'PREPARO' ? formatPreparationDuration(leadTimeSeconds) : '-',
           unit,
           user: '',
           sortValues: {
             recorded: adoptedBaseQuantity,
             quantity: suggestedQuantity,
-            minimum: leadTimeDays,
+            minimum: leadTimeSeconds,
             date: minimumEntry.suggestedAt || '',
           },
         })
@@ -14130,6 +14179,15 @@ export default function App() {
     supplyResponsibleCenters,
     technicalSheets,
   ])
+  const productionTimingByOutputId = useMemo(
+    () => buildProductionTimingByOutputId(
+      productionOperationTimings,
+      inventoryCounts.filter((record) => record.storageLocation === 'ENTRADA DE PRODUCAO'),
+      stockReportStartDate,
+      stockReportEndDate,
+    ),
+    [productionOperationTimings, inventoryCounts, stockReportStartDate, stockReportEndDate],
+  )
   const stockProductionReportRows = useMemo(() => {
     if (activeStockReportTab !== 'PRODUCOES') return [] as StockReportRow[]
     const producedRows = inventoryCounts
@@ -14140,6 +14198,7 @@ export default function App() {
           reportStockCenterById.has(record.stockCenterId),
       )
       .map((record) => {
+          const timing = productionTimingByOutputId.get(record.id)
           const aggregationKey = buildInventoryAggregationKey({
             kind: 'PREPARO',
             technicalSheetId: record.technicalSheetId,
@@ -14185,6 +14244,12 @@ export default function App() {
             yieldDifference: formatDecimal(yieldDifference),
             ph: phLabel,
             brix: brixLabel,
+            productionStartedAt: timing?.start ?? '-',
+            productionFinishedAt: timing?.finish ?? '-',
+            plannedDuration: timing?.planned ?? '-',
+            actualDuration: timing?.actual ?? '-',
+            durationVariance: timing?.variance ?? '-',
+            averageDuration: timing?.average ?? '-',
             position: `${formatDecimal(trackedQuantity)} ${formatControlUnitShort(record.totalCountedUnit)}`,
             unitCost: formatCurrencyLabel(unitCost),
             totalCost: formatCurrencyLabel(
@@ -14198,6 +14263,12 @@ export default function App() {
               yieldDifference,
               ph: normalizeRegistrationText(phLabel),
               brix: normalizeRegistrationText(brixLabel),
+              productionStartedAt: timing?.startIso ?? '',
+              productionFinishedAt: timing?.finishIso ?? '',
+              plannedDuration: timing?.plannedSeconds ?? -1,
+              actualDuration: timing?.actualSeconds ?? -1,
+              durationVariance: timing?.varianceSeconds ?? -1,
+              averageDuration: timing?.averageSeconds ?? -1,
               position: trackedQuantity,
               unitCost,
               totalCost: (parseDecimal(record.totalCountedQuantity) ?? 0) * unitCost,
@@ -14206,7 +14277,7 @@ export default function App() {
           }) satisfies StockReportRow
         })
     return producedRows.sort((a, b) => String(b.sortValues?.date ?? '').localeCompare(String(a.sortValues?.date ?? '')))
-  }, [activeStockReportTab, currentCompanyId, inventoryAggregationMetadataByKey, inventoryCounts, inventoryTrackedPositionByRecordId, reportStockCenterById, stockUnitCostByAggregationKey, technicalSheets])
+  }, [activeStockReportTab, currentCompanyId, inventoryAggregationMetadataByKey, inventoryCounts, inventoryTrackedPositionByRecordId, productionTimingByOutputId, reportStockCenterById, stockUnitCostByAggregationKey, technicalSheets])
   const stockInventoryOccurrenceReportRows = useMemo(() => {
     if (activeStockReportTab !== 'OCORRENCIAS') return [] as StockReportRow[]
     const rows: StockReportRow[] = []
@@ -33842,7 +33913,7 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
       salesArguments: technicalSheet.salesArguments || '',
       harmonization: technicalSheet.harmonization || '',
       preparationMode: technicalSheet.preparationMode,
-      preparationLeadTimeDays: technicalSheet.preparationLeadTimeDays,
+      preparationLeadTimeDays: getPreparationDurationInput(technicalSheet),
       shelfLifeRoom: technicalSheet.shelfLifeRoom,
       shelfLifeRefrigerated: technicalSheet.shelfLifeRefrigerated,
       shelfLifeFrozen: technicalSheet.shelfLifeFrozen,
@@ -34067,7 +34138,7 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
       salesArguments: sourceSheet.salesArguments || '',
       harmonization: sourceSheet.harmonization || '',
       preparationMode: sourceSheet.preparationMode,
-      preparationLeadTimeDays: sourceSheet.preparationLeadTimeDays,
+      preparationLeadTimeDays: getPreparationDurationInput(sourceSheet),
       shelfLifeRoom: sourceSheet.shelfLifeRoom,
       shelfLifeRefrigerated: sourceSheet.shelfLifeRefrigerated,
       shelfLifeFrozen: sourceSheet.shelfLifeFrozen,
@@ -34334,7 +34405,7 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
       companyProductIdsByCompanyId: {},
       companyProductIdAliasesByCompanyId: {},
       name: newName,
-      preparationLeadTimeDays: sourceSheet.kind === 'PREPARO' ? sourceSheet.preparationLeadTimeDays : '',
+      preparationLeadTimeDays: sourceSheet.kind === 'PREPARO' ? getPreparationDurationInput(sourceSheet) : '',
       productionCenters: willResetProductionCenters ? [] : sourceSheet.productionCenters,
       supplyRoutes: [],
     }
@@ -35462,8 +35533,15 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
             .filter((rating): rating is TechnicalSheetFlavorProfileRating => rating !== null)
         : []
     const legacyFlavorValues = buildLegacyTechnicalSheetFlavorValues(normalizedFlavorProfileRatings)
+    const resolvedPreparationDuration = resolvePreparationDurationForSave(
+      technicalSheetForm.preparationLeadTimeDays,
+      previousTechnicalSheet,
+    )
 
     const errors: string[] = []
+    if (isProductionTechnicalSheetKind(technicalSheetForm.kind) && !resolvedPreparationDuration.ok) {
+      errors.push(`tempo de preparo: ${resolvedPreparationDuration.error}`)
+    }
 
     if (isTechnicalSheetFieldRequired(technicalSheetForm.kind, 'companyProductId') && !normalizedCompanyProductId) {
       errors.push('id empresa obrigatorio')
@@ -35851,9 +35929,13 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
       harmonization: technicalSheetForm.kind === 'EXECUCAO' ? normalizeFreeText(technicalSheetForm.harmonization.trim()) : '',
       preparationMode: technicalSheetForm.kind === 'VENDA' ? '' : normalizeFreeText(technicalSheetForm.preparationMode.trim()),
       preparationLeadTimeDays:
-        isProductionTechnicalSheetKind(technicalSheetForm.kind)
-          ? normalizeRegistrationText(technicalSheetForm.preparationLeadTimeDays.trim())
+        isProductionTechnicalSheetKind(technicalSheetForm.kind) && resolvedPreparationDuration.ok
+          ? resolvedPreparationDuration.legacyDays
           : '',
+      preparationDurationSeconds:
+        isProductionTechnicalSheetKind(technicalSheetForm.kind) && resolvedPreparationDuration.ok
+          ? resolvedPreparationDuration.seconds
+          : null,
       shelfLifeRoom: isCommercialTechnicalSheetKind(technicalSheetForm.kind) ? '' : normalizeRegistrationText(technicalSheetForm.shelfLifeRoom.trim()),
       shelfLifeRefrigerated:
         isCommercialTechnicalSheetKind(technicalSheetForm.kind) ? '' : normalizeRegistrationText(technicalSheetForm.shelfLifeRefrigerated.trim()),
@@ -36549,12 +36631,12 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
     return 'Mesmo periodo do ano anterior'
   }
 
-  function getTechnicalSheetPreparationLeadTimeDays(sheet: TechnicalSheetRecord) {
+  function getTechnicalSheetPreparationDurationSeconds(sheet: TechnicalSheetRecord) {
     if (sheet.kind !== 'PREPARO') {
       return 0
     }
 
-    return Math.max(1, parseDecimal(sheet.preparationLeadTimeDays) ?? 1)
+    return getEffectivePreparationDurationSeconds(sheet)
   }
 
   function normalizeSalesImportDateKey(value: string) {
@@ -37903,7 +37985,8 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
       }
 
       let baseQuantity = 1
-      let leadTimeDays = 0
+      let preparationDurationSeconds = 0
+      let hasSubdayDuration = false
       if ((target.kind === 'PREPARO' || target.kind === 'PRODUTO_INTERNO') && typeof target.technicalSheetId === 'number') {
         const targetSheet = availableTechnicalSheets.find(
           (sheet) =>
@@ -37918,14 +38001,19 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
         if (baseQuantity <= 0) {
           return null
         }
-        leadTimeDays = getTechnicalSheetPreparationLeadTimeDays(targetSheet)
+        preparationDurationSeconds = getTechnicalSheetPreparationDurationSeconds(targetSheet)
+        hasSubdayDuration = targetSheet.kind === 'PREPARO' && getEffectivePreparationDurationSeconds(targetSheet) < defaultPreparationDurationSeconds
       }
 
       const effectiveWindowEndDateKey = buildWindowEndDateKey(peakWindowKey, centerCoverageMode)
       const windowSpanDays = getInclusiveSalesImportDateRangeDays(peakWindowKey, effectiveWindowEndDateKey)
-      const leadTimeDemand = windowSpanDays > 0 ? (peakQuantity / windowSpanDays) * leadTimeDays : 0
+      const leadTimeDemand = calculatePreparationLeadTimeDemand(
+        peakQuantity, windowSpanDays, preparationDurationSeconds,
+      )
       const suggestedOutputQuantity = (peakQuantity + leadTimeDemand) * centerSafetyMultiplier
-      return formatDecimal(suggestedOutputQuantity / baseQuantity)
+      return hasSubdayDuration
+        ? formatMinimumSuggestionQuantity(suggestedOutputQuantity / baseQuantity)
+        : formatDecimal(suggestedOutputQuantity / baseQuantity)
     }
 
     type SuggestionEntry = {
@@ -41965,20 +42053,14 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
         </label>
       ) : null}
       {isTechnicalSheetFieldVisible(technicalSheetForm.kind, 'preparationLeadTimeDays') ? (
-        <label className="field">
-          <span>
-            Tempo de preparo (dias)
-            {isTechnicalSheetFieldRequired(technicalSheetForm.kind, 'preparationLeadTimeDays') ? ' *' : ''}
-          </span>
-          <NormalizedTextInput
-            value={technicalSheetForm.preparationLeadTimeDays}
-            onChange={(value) => updateTechnicalSheetForm('preparationLeadTimeDays', value)}
-            commitMode="blur"
-            normalize={normalizeDecimalDraftText}
-            placeholder="EX.: 15"
-          />
-          <p className="helper-text">Se deixar em branco, o sistema considera 1 dia no calculo de estoque minimo sugerido.</p>
-        </label>
+        <PreparationDurationInput
+          value={technicalSheetForm.preparationLeadTimeDays}
+          onChange={(value) => updateTechnicalSheetForm('preparationLeadTimeDays', value)}
+          required={isTechnicalSheetFieldRequired(technicalSheetForm.kind, 'preparationLeadTimeDays')}
+          legacyUnconverted={editingTechnicalSheetId !== null && technicalSheets.some((sheet) =>
+            sheet.id === editingTechnicalSheetId && getDeclaredPreparationDurationSeconds(sheet) === null &&
+            getPreparationDurationInput(sheet) === technicalSheetForm.preparationLeadTimeDays)}
+        />
       ) : null}
       {isTechnicalSheetFieldVisible(technicalSheetForm.kind, 'portionSize') ? (
         <label className="field">
@@ -43875,20 +43957,14 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
 	                      </label>
 	                    ) : null}
 	                    {!isCommercialTechnicalSheetKind(technicalSheetForm.kind) && isTechnicalSheetFieldVisible(technicalSheetForm.kind, 'preparationLeadTimeDays') ? (
-	                      <label className="field">
-	                        <span>
-                            Tempo de preparo (dias)
-                            {isTechnicalSheetFieldRequired(technicalSheetForm.kind, 'preparationLeadTimeDays') ? ' *' : ''}
-                          </span>
-	                        <NormalizedTextInput
-	                          value={technicalSheetForm.preparationLeadTimeDays}
-	                          onChange={(value) => updateTechnicalSheetForm('preparationLeadTimeDays', value)}
-	                          commitMode="blur"
-	                          normalize={normalizeDecimalDraftText}
-	                          placeholder="EX.: 15"
-	                        />
-	                        <p className="helper-text">Se deixar em branco, o sistema considera 1 dia no calculo de estoque minimo sugerido.</p>
-	                      </label>
+	                      <PreparationDurationInput
+	                        value={technicalSheetForm.preparationLeadTimeDays}
+	                        onChange={(value) => updateTechnicalSheetForm('preparationLeadTimeDays', value)}
+	                        required={isTechnicalSheetFieldRequired(technicalSheetForm.kind, 'preparationLeadTimeDays')}
+	                        legacyUnconverted={editingTechnicalSheetId !== null && technicalSheets.some((sheet) =>
+	                          sheet.id === editingTechnicalSheetId && getDeclaredPreparationDurationSeconds(sheet) === null &&
+	                          getPreparationDurationInput(sheet) === technicalSheetForm.preparationLeadTimeDays)}
+	                      />
 	                    ) : null}
 	                    {!isCommercialTechnicalSheetKind(technicalSheetForm.kind) && isTechnicalSheetFieldVisible(technicalSheetForm.kind, 'outputQuantity') ? (
 	                      <label className="field">
@@ -46906,7 +46982,7 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
                   <div className="empty-state empty-state-inline">
                     <strong>O minimo sugerido considera consumo direto, dependencias e tempo de preparo.</strong>
                     <p>
-                      Para pre-preparos, o horizonte de cobertura considera o tempo de preparo em dias somado ao periodo
+                      Para pré-preparos, o horizonte de cobertura considera o prazo em horas, minutos e segundos como fração de dia, somado ao período
                       de cobertura definido aqui.
                     </p>
                   </div>
@@ -48100,6 +48176,9 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
             <p className="context-copy">
               {stockReportTabDefinitions.find((item) => item.key === stockReportTab)?.description ?? ''}
             </p>
+            {stockReportTab === 'PRODUCOES' && productionTimingLoadError ? (
+              <p className="error-text" role="alert">{productionTimingLoadError} Os intervalos de produção estão indisponíveis.</p>
+            ) : null}
 
             {stockReportUsesCenterScope ? (
               <>
@@ -54285,6 +54364,18 @@ function getStockReportColumnValue(row: StockReportRow, key: StockReportColumnKe
       return row.yieldExpected ?? ''
     case 'yieldDifference':
       return row.yieldDifference ?? ''
+    case 'productionStartedAt':
+      return row.productionStartedAt ?? ''
+    case 'productionFinishedAt':
+      return row.productionFinishedAt ?? ''
+    case 'plannedDuration':
+      return row.plannedDuration ?? ''
+    case 'actualDuration':
+      return row.actualDuration ?? ''
+    case 'durationVariance':
+      return row.durationVariance ?? ''
+    case 'averageDuration':
+      return row.averageDuration ?? ''
     case 'ph':
       return row.ph ?? ''
     case 'brix':
@@ -54447,7 +54538,7 @@ function getStockReportColumnLabel(key: StockReportColumnKey, tab: StockReportTa
   }
 
   if (tab === 'SUGESTAO_MINIMO' && key === 'minimum') {
-    return 'Lead time'
+    return 'Prazo de preparo'
   }
 
   if (tab === 'INVENTARIOS' && key === 'recorded') {
@@ -54591,97 +54682,6 @@ function sanitizeStockReportSelectedColumnsForTab(
   return Array.from(new Set(['main', ...sanitized.filter((key) => key !== 'main')])) as StockReportColumnKey[]
 }
 
-function buildGlobalStockReportRows(tab: StockReportTab, rows: StockReportRow[]) {
-  const localRows = rows.filter((row) => row.center !== 'ESTOQUE GLOBAL')
-  const grouped = new Map<
-    string,
-    {
-      baseRow: StockReportRow
-      quantity: number
-      recorded: number
-      position: number
-      minimum: number
-      totalCost: number
-      unitCostWeightedTotal: number
-      unitCostWeight: number
-    }
-  >()
-
-  localRows.forEach((row) => {
-    const rawDateValue = typeof row.sortValues?.date === 'string' ? row.sortValues.date : row.date
-    const groupKey = [
-      row.main,
-      row.internalId,
-      row.companyId,
-      row.packageId,
-      row.kind,
-      row.family,
-      row.unit,
-      row.operation ?? '',
-      rawDateValue,
-    ].join('|')
-    const quantityValue = typeof row.sortValues?.quantity === 'number' ? row.sortValues.quantity : parseDecimal(row.quantity) ?? 0
-    const recordedValue = typeof row.sortValues?.recorded === 'number' ? row.sortValues.recorded : parseDecimal(row.recorded ?? '') ?? 0
-    const positionValue = typeof row.sortValues?.position === 'number' ? row.sortValues.position : parseDecimal(row.position ?? '') ?? 0
-    const minimumValue = typeof row.sortValues?.minimum === 'number' ? row.sortValues.minimum : parseDecimal(row.minimum ?? '') ?? 0
-    const totalCostValue = typeof row.sortValues?.totalCost === 'number' ? row.sortValues.totalCost : parseDecimal(row.totalCost ?? '') ?? 0
-    const unitCostValue = typeof row.sortValues?.unitCost === 'number' ? row.sortValues.unitCost : parseDecimal(row.unitCost ?? '') ?? 0
-    const weight = Math.abs(quantityValue || recordedValue || positionValue || minimumValue || 1)
-    const currentGroup = grouped.get(groupKey)
-
-    if (!currentGroup) {
-      grouped.set(groupKey, {
-        baseRow: row,
-        quantity: quantityValue,
-        recorded: recordedValue,
-        position: positionValue,
-        minimum: minimumValue,
-        totalCost: totalCostValue,
-        unitCostWeightedTotal: unitCostValue * weight,
-        unitCostWeight: weight,
-      })
-      return
-    }
-
-    currentGroup.quantity += quantityValue
-    currentGroup.recorded += recordedValue
-    currentGroup.position += positionValue
-    currentGroup.minimum += minimumValue
-    currentGroup.totalCost += totalCostValue
-    currentGroup.unitCostWeightedTotal += unitCostValue * weight
-    currentGroup.unitCostWeight += weight
-  })
-
-  return Array.from(grouped.values()).map(({ baseRow, quantity, recorded, position, minimum, totalCost, unitCostWeightedTotal, unitCostWeight }) => {
-    const averagedUnitCost = unitCostWeight > 0 ? unitCostWeightedTotal / unitCostWeight : 0
-    const rawDateValue = typeof baseRow.sortValues?.date === 'string' ? baseRow.sortValues.date : ''
-    return {
-      ...baseRow,
-      id: `global-${tab}-${baseRow.id}`,
-      secondary: 'Consolidado global',
-      center: 'ESTOQUE GLOBAL',
-      date: rawDateValue ? formatDateForDisplay(rawDateValue.slice(0, 10)) : baseRow.date,
-      status: 'Consolidado global',
-      user: '',
-      recorded: baseRow.recorded !== undefined ? formatDecimal(recorded) : baseRow.recorded,
-      quantity: formatDecimal(quantity),
-      position: baseRow.position !== undefined ? `${formatDecimal(position)} ${baseRow.unit}` : baseRow.position,
-      minimum: baseRow.minimum !== undefined ? formatDecimal(minimum) : baseRow.minimum,
-      unitCost: baseRow.unitCost !== undefined ? formatCurrencyLabel(averagedUnitCost) : baseRow.unitCost,
-      totalCost: baseRow.totalCost !== undefined ? formatCurrencyLabel(totalCost) : baseRow.totalCost,
-      sortValues: {
-        ...baseRow.sortValues,
-        recorded,
-        quantity,
-        position,
-        minimum,
-        unitCost: averagedUnitCost,
-        totalCost,
-        date: rawDateValue,
-      },
-    } satisfies StockReportRow
-  })
-}
 
 function isRequisitionApprovedAndSent(requisition: RequisitionRecord) {
   return requisition.approvedAt.trim() !== '' && requisition.sentAt.trim() !== ''
@@ -58212,6 +58212,10 @@ function normalizeTechnicalSheetRecord(value: unknown): TechnicalSheetRecord | n
     harmonization: normalizeFreeText(typeof item.harmonization === 'string' ? item.harmonization : ''),
     preparationMode: normalizeFreeText(item.preparationMode),
     preparationLeadTimeDays: typeof item.preparationLeadTimeDays === 'string' ? item.preparationLeadTimeDays : '',
+    preparationDurationSeconds:
+      typeof item.preparationDurationSeconds === 'number' && Number.isSafeInteger(item.preparationDurationSeconds) && item.preparationDurationSeconds > 0
+        ? item.preparationDurationSeconds
+        : null,
     shelfLifeRoom: normalizeRegistrationText(item.shelfLifeRoom),
     shelfLifeRefrigerated: normalizeRegistrationText(item.shelfLifeRefrigerated),
     shelfLifeFrozen: normalizeRegistrationText(item.shelfLifeFrozen),
