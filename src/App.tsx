@@ -2983,6 +2983,7 @@ export default function App() {
   const [purchaseSupplyManualItemKey, setPurchaseSupplyManualItemKey] = useState('')
   const [purchaseSupplyManualQuantity, setPurchaseSupplyManualQuantity] = useState('')
   const [isManualPurchaseEntryModalOpen, setIsManualPurchaseEntryModalOpen] = useState(false)
+  const [manualPurchaseDate, setManualPurchaseDate] = useState(() => getTodayDateInputValue())
   const [manualPurchaseTargetCenterId, setManualPurchaseTargetCenterId] = useState('')
   const [manualPurchaseDraftLines, setManualPurchaseDraftLines] = useState<ManualSupplyDraftLine[]>([])
   const [openSupplyColumnMenu, setOpenSupplyColumnMenu] = useState<RequisitionFlowColumnKey | null>(null)
@@ -29560,6 +29561,7 @@ export default function App() {
 	  }
 
   function openManualPurchaseEntryModal() {
+    setManualPurchaseDate(getTodayDateInputValue())
     const nextTargetId = supplyResponsibleCenters[0]
       ? String(supplyResponsibleCenters[0].id)
       : stockCenters.find((center) => center.companyId === currentCompanyId && center.isActive)
@@ -29631,6 +29633,11 @@ export default function App() {
       return
     }
 
+    if (!isValidOperationalMovementDate(manualPurchaseDate, getTodayDateInputValue(), '')) {
+      setSaveFeedback({ status: 'error', title: 'Data da compra inválida', message: 'Escolha uma data válida até hoje.' })
+      return
+    }
+
     let baseRequisitions: RequisitionRecord[]
     try {
       baseRequisitions = await loadLatestRequisitionsForMutation()
@@ -29672,7 +29679,7 @@ export default function App() {
       supplyCompanyId: null,
       supplyCompanyName: '',
       sector: manualPurchaseTargetCenter.sector,
-      countedAt: getTodayDateInputValue(),
+      countedAt: manualPurchaseDate,
       status: 'READY_TO_RECEIVE',
       editScope: 'LINES_ONLY',
       lines: parsedLines,
@@ -50709,6 +50716,10 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
               <button type="button" className="ghost-button" onClick={closeManualPurchaseEntryModal}>Fechar</button>
             </div>
             <form className="form-grid company-form-grid" onSubmit={(event) => event.preventDefault()}>
+              <label className="field">
+                <span>Data da compra</span>
+                <input type="date" value={manualPurchaseDate} max={getTodayDateInputValue()} onChange={(event) => setManualPurchaseDate(event.target.value)} />
+              </label>
               <label className="field company-field-wide">
                 <span>Centro de destino</span>
                 <select
