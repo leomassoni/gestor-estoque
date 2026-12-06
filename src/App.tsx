@@ -9,6 +9,8 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { BillingPanelGate } from './components/BillingPanelGate'
+import { OperationalMovementDateInput } from './components/OperationalMovementDateInput'
+import { canApplyMovementBeforeOpenInventory, isValidOperationalMovementDate } from './domain/operationalMovementDate'
 import { useProductionWorkflow } from './hooks/useProductionWorkflow'
 import { useProductionQueueTable } from './hooks/useProductionQueueTable'
 import { ProductionDraftActions } from './components/ProductionDraftActions'
@@ -2990,6 +2992,7 @@ export default function App() {
     useState<Partial<Record<RequisitionFlowColumnKey, string[]>>>(defaultRequisitionFlowColumnFilters)
   const [supplyColumnSort, setSupplyColumnSort] = useState<ColumnSort<RequisitionFlowColumnKey> | null>(null)
   const [supplyEditingRequisitionId, setSupplyEditingRequisitionId] = useState<number | null>(null)
+  const [supplyMovementDate, setSupplyMovementDate] = useState(() => getTodayDateInputValue())
   const [supplyDraftLines, setSupplyDraftLines] = useState<RequisitionDraftLine[]>([])
   const [supplyConfirmedLineKeys, setSupplyConfirmedLineKeys] = useState<Set<string>>(new Set())
   const [supplyDraftSearch, setSupplyDraftSearch] = useState('')
@@ -2997,6 +3000,7 @@ export default function App() {
     useState<NegativeSupplyShipmentConfirmationState | null>(null)
   const [isSupplyEditModalOpen, setIsSupplyEditModalOpen] = useState(false)
   const [receiveReviewRequisitionId, setReceiveReviewRequisitionId] = useState<number | null>(null)
+  const [receiptMovementDate, setReceiptMovementDate] = useState(() => getTodayDateInputValue())
   const [receiveDraftLines, setReceiveDraftLines] = useState<RequisitionDraftLine[]>([])
   const [isReceiveReviewDiscardConfirmOpen, setIsReceiveReviewDiscardConfirmOpen] = useState(false)
   const [openReceiveColumnMenu, setOpenReceiveColumnMenu] = useState<RequisitionFlowColumnKey | null>(null)
@@ -26205,6 +26209,7 @@ export default function App() {
     }
 
     setSupplyEditingRequisitionId(requisitionId)
+    setSupplyMovementDate(getTodayDateInputValue())
     setSupplyDraftLines(targetRequisition.lines.map((line) => ({ ...line })))
     setSupplyConfirmedLineKeys(new Set())
     setSupplyDraftSearch('')
@@ -26227,6 +26232,7 @@ export default function App() {
     }
 
     setReceiveReviewRequisitionId(requisitionId)
+    setReceiptMovementDate(getTodayDateInputValue())
     setReceiveDraftLines(targetRequisition.lines.map((line) => ({ ...line })))
   }
 
@@ -26402,6 +26408,7 @@ export default function App() {
     description: string,
     session: InventoryCountSessionRecord,
     records: InventoryCountRecord[],
+    allowHistoricalBeforeOpenInventory = false,
   ) {
     const openInventory =
       inventoryRecords.find(
@@ -26411,7 +26418,7 @@ export default function App() {
           !inventoryRecord.isClosed,
       ) ?? null
 
-    if (!openInventory) {
+    if (!openInventory || (allowHistoricalBeforeOpenInventory && canApplyMovementBeforeOpenInventory(session.countedAt, openInventory.countedAt))) {
       setInventoryCountSessions((current) => [session, ...current])
       setInventoryCounts((current) => [...records, ...current])
       return 'applied' as const
@@ -26570,8 +26577,17 @@ export default function App() {
 
     const shouldDeductSourceInventory = typeof sourceCenterId === 'number' && sourceCenterId > 0
     const countedAt = shouldDeductSourceInventory
-      ? latestInventoryDateByCenterId.get(sourceCenterId) ?? getTodayDateInputValue()
+      ? supplyMovementDate
       : getTodayDateInputValue()
+    if (shouldDeductSourceInventory && !isValidOperationalMovementDate(
+      countedAt,
+      getTodayDateInputValue(),
+      inventoryRecords.filter((record) => record.companyId === currentCompanyId && record.stockCenterId === sourceCenterId && record.isClosed)
+        .reduce((latest, record) => record.countedAt > latest ? record.countedAt : latest, ''),
+    )) {
+      setSaveFeedback({ status: 'error', title: 'Data de saída inválida', message: 'Escolha uma data entre o último inventário fechado e hoje.' })
+      return
+    }
     const movementTimestamp = getNextPersistedIntId([
       ...inventoryCountSessions.map((record) => record.id),
       ...inventoryCounts.map((record) => record.id),
@@ -26626,6 +26642,7 @@ export default function App() {
         `SAIDA PARA REQUISICAO • ${targetRequisition.stockCenterName}`,
         sourceSession,
         sourceMovementRecords,
+        true,
       )
       if (sourceMovementResult === 'queued') {
         setSaveFeedback({
@@ -26697,7 +26714,7 @@ export default function App() {
     setRequisitions(nextRequisitions)
     syncedRequisitionRecordMapRef.current = buildEntitySignatureMap(nextRequisitions, (record) => record.id)
 
-    if (!(shouldDeductSourceInventory && inventoryRecords.some((inventoryRecord) => inventoryRecord.companyId === currentCompanyId && inventoryRecord.stockCenterId === sourceCenterId && !inventoryRecord.isClosed))) {
+    if (!(shouldDeductSourceInventory && inventoryRecords.some((inventoryRecord) => inventoryRecord.companyId === currentCompanyId && inventoryRecord.stockCenterId === sourceCenterId && !inventoryRecord.isClosed && !canApplyMovementBeforeOpenInventory(countedAt, inventoryRecord.countedAt)))) {
       setSaveFeedback({
         status: 'success',
         title: 'Requisicao pronta para recebimento',
@@ -26734,6 +26751,7 @@ export default function App() {
       details: {
         sourceCenterId,
         sourceCenterName,
+        movementDate: countedAt,
         destinationCompanyId: targetRequisition.companyId,
         destinationCenterId: targetRequisition.stockCenterId,
         sourceRequisitionId: targetRequisition.id,
@@ -28119,7 +28137,16 @@ export default function App() {
     }
 
     const receivedLines = draftLines.filter((line) => line.receiptStatus === 'RECEIVED')
-    const receiptDate = getTodayDateInputValue()
+    const receiptDate = receiptMovementDate
+    if (receivedLines.length > 0 && !isValidOperationalMovementDate(
+      receiptDate,
+      getTodayDateInputValue(),
+      inventoryRecords.filter((record) => record.companyId === currentCompanyId && record.stockCenterId === targetRequisition.stockCenterId && record.isClosed)
+        .reduce((latest, record) => record.countedAt > latest ? record.countedAt : latest, ''),
+    )) {
+      setSaveFeedback({ status: 'error', title: 'Data de recebimento inválida', message: 'Escolha uma data entre o último inventário fechado e hoje.' })
+      return
+    }
     closeReceiveReviewRequisition()
     const now = new Date().toISOString()
     let receiptMovementResult: 'applied' | 'queued' | null = null
@@ -28178,6 +28205,7 @@ export default function App() {
         `RECEBIMENTO DE REQUISICAO • ${targetRequisition.stockCenterName}`,
         receiptSession,
         receiptRecords,
+        true,
       )
       draftLines.forEach((line) => {
         if (line.receiptStatus === 'RECEIVED') {
@@ -28237,6 +28265,7 @@ export default function App() {
           ? [targetRequisition.supplyCompanyId]
           : [],
       details: {
+        movementDate: receiptDate,
         receivedLines: receivedLines.map((line) => ({
           key: line.key,
           itemName: line.itemName,
@@ -50356,6 +50385,10 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
 
             {renderSupplyDraftTable()}
 
+            {supplyEditingRequisitionId !== null && requisitions.find((record) => record.id === supplyEditingRequisitionId)?.supplyCenterId ? (
+              <OperationalMovementDateInput value={supplyMovementDate} onChange={setSupplyMovementDate} max={getTodayDateInputValue()} />
+            ) : null}
+
             <div className="modal-actions">
               <button type="button" className="ghost-button" onClick={closeSupplyEditModal}>
                 Cancelar
@@ -50400,6 +50433,8 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
               const requisition = requisitions.find((record) => record.id === receiveReviewRequisitionId) ?? null
               return requisition ? renderReceiveReviewTable(requisition) : null
             })()}
+
+            <OperationalMovementDateInput value={receiptMovementDate} onChange={setReceiptMovementDate} max={getTodayDateInputValue()} />
 
             <div className="modal-actions">
               <button type="button" className="ghost-button" onClick={requestCloseReceiveReviewRequisition}>
