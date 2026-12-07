@@ -1675,11 +1675,26 @@ app.put('/api/inventory-active-record-links/:companyId/:userKey', async (request
     return
   }
 
-  const saved = await prisma.appInventoryActiveRecordLinkRecord.upsert({
-    where: { companyId_userKey: { companyId, userKey } },
-    create: link,
-    update: link,
-  })
+  let saved
+  try {
+    saved = await prisma.$transaction(async (transaction) => {
+      if (link.inventoryId !== null) {
+        await lockInventoryRow(transaction, link.inventoryId)
+        const inventory = await transaction.appInventoryRecord.findUnique({ where: { id: link.inventoryId } })
+        if (!inventory || inventory.companyId !== companyId || inventory.isClosed) {
+          throw Object.assign(new Error('Vinculo ativo exige inventario aberto da mesma empresa.'), { statusCode: 409 })
+        }
+      }
+      return transaction.appInventoryActiveRecordLinkRecord.upsert({
+        where: { companyId_userKey: { companyId, userKey } },
+        create: link,
+        update: link,
+      })
+    })
+  } catch (error) {
+    response.status(error.statusCode ?? 500).json({ error: error.message })
+    return
+  }
   response.json({ inventoryActiveRecordLink: saved })
 })
 
@@ -1858,6 +1873,8 @@ app.post('/api/inventories/:id/close', async (request, response) => {
           },
         })
       }
+
+      await transaction.appInventoryActiveRecordLinkRecord.deleteMany({ where: { inventoryId } })
 
       return transaction.appInventoryRecord.update({
         where: { id: inventoryId },
