@@ -1,6 +1,7 @@
 const productionLock = 194619801
 const { isStockDateKey } = require('./inventoryLedger')
 const { getLegacyPreparationDurationSeconds, getEffectivePreparationDurationSeconds } = require('./preparationDuration')
+const { expandProductionUnitConversions } = require('./productionCompositionConversions')
 
 function productionKey(draft) {
   return `${draft.companyId}:${draft.centerId}:${draft.sheetId}:${draft.startedAt}`
@@ -290,7 +291,9 @@ function registerProductionRoutes(app, prisma, helpers) {
           return { draft: existing, movement: { result: 'applied', session: null, records: [], pending: null } }
         }
         if (phase === 'finish' && records.length === 0) fail('Informe o rendimento final da producao.', 400)
-        const movement = await saveMovement(tx, draft, session, records, serialize)
+        const movementRecords = phase === 'start'
+          ? await expandProductionUnitConversions(tx, draft, session, records) : records
+        const movement = await saveMovement(tx, draft, session, movementRecords, serialize)
         const startedAtServer = phase === 'start' ? new Date() : null
         const finishedAtServer = phase === 'finish' ? new Date() : null
         const snapshotSheet = phase === 'start'

@@ -1714,6 +1714,7 @@ app.put('/api/inventories/:id', async (request, response) => {
       startedByUserId: true,
       startedByUserName: true,
       isClosed: true,
+      isPartial: true,
     },
   })
   if (
@@ -1734,6 +1735,10 @@ app.put('/api/inventories/:id', async (request, response) => {
     response.status(409).json({
       error: 'Inventario finalizado nao pode ser reaberto por sincronizacao automatica. Use a acao explicita de reabertura.',
     })
+    return
+  }
+  if (existing && existing.isPartial !== inventory.isPartial) {
+    response.status(409).json({ error: 'Modo parcial so pode ser definido no fechamento explicito do inventario.' })
     return
   }
 
@@ -1784,6 +1789,10 @@ app.post('/api/inventories/:id/close', async (request, response) => {
     where: { inventoryId, isClosed: false },
     orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
   })
+  if (inventory.isPartial && openSessions.length) {
+    response.status(409).json({ error: 'Conferencia parcial exige que todas as sessoes sejam finalizadas antes de fechar o inventario.' })
+    return
+  }
   const unknownActionSession = openSessions.find((session) => {
     const action = openSessionActions[String(session.id)]
     return action !== 'close' && action !== 'discard'
@@ -1811,6 +1820,23 @@ app.post('/api/inventories/:id/close', async (request, response) => {
         throw Object.assign(new Error('Inventario inexistente ou ja finalizado. Atualize a revisao.'), { statusCode: 409 })
       }
       const currentOpenSessions = await transaction.appInventoryCountSessionRecord.findMany({ where: { inventoryId, isClosed: false } })
+      if (inventory.isPartial && currentOpenSessions.length) {
+        throw Object.assign(new Error('Uma sessao ainda esta aberta; finalize-a antes da conferencia parcial.'), { statusCode: 409 })
+      }
+      if (inventory.isPartial) {
+        const [linkedSessions, linkedCounts] = await Promise.all([
+          transaction.appInventoryCountSessionRecord.findMany({ where: { inventoryId } }),
+          transaction.appInventoryCountRecord.findMany({ where: { inventoryId } }),
+        ])
+        const linkedSessionIds = new Set(linkedSessions.map((item) => item.id))
+        if (!linkedCounts.length || linkedSessions.some((item) => item.companyId !== inventory.companyId ||
+            item.stockCenterId !== inventory.stockCenterId || item.countedAt !== inventory.countedAt) ||
+            linkedCounts.some((item) => !linkedSessionIds.has(item.sessionId) ||
+              item.companyId !== inventory.companyId || item.stockCenterId !== inventory.stockCenterId ||
+              item.countedAt !== inventory.countedAt)) {
+          throw Object.assign(new Error('Itens ou sessoes da conferencia parcial divergiram do inventario.'), { statusCode: 409 })
+        }
+      }
       if (currentOpenSessions.some((session) => !['close', 'discard'].includes(openSessionActions[String(session.id)]))) {
         throw Object.assign(new Error('Uma contagem foi iniciada durante a revisao. Recarregue a revisao antes de finalizar.'), { statusCode: 409 })
       }
@@ -4740,12 +4766,9 @@ async function getServerCurrentInventoryBalanceByAggregationKey(stockCenter) {
           )
         })
 
-      const nextBalance = new Map()
-      const relevantKeys = new Set([...balanceByAggregation.keys(), ...countedQuantities.keys()])
-      relevantKeys.forEach((aggregationKey) => {
-        nextBalance.set(aggregationKey, countedQuantities.get(aggregationKey) ?? 0)
-      })
-      balanceByAggregation = nextBalance
+      balanceByAggregation = event.inventoryRecord.isPartial
+        ? new Map([...balanceByAggregation, ...countedQuantities])
+        : new Map(countedQuantities)
       return
     }
 
@@ -5196,6 +5219,7 @@ function normalizeInventoryPayload(value) {
     stockCenterId,
     countedAt: record.countedAt,
     isClosed: record.isClosed,
+    isPartial: record.isPartial === true,
     startedAt: record.startedAt,
     startedByUserId: record.startedByUserId === null ? null : parseIntegerParam(record.startedByUserId),
     startedByUserName: normalizeRegistrationText(record.startedByUserName),

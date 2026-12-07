@@ -101,7 +101,7 @@ try {
   }
   console.log('PASS T22 rotas novas exigem autenticacao')
   let p = await preview(9988)
-  assert.equal(p.ruleVersion, 'CASCADE_V1.1_COMPOSITION_ONLY')
+  assert.equal(p.ruleVersion, 'CASCADE_V1.2_COMPOSITION_TEMPORAL')
   assert(p.allocations.some((a) => a.path.some((step) => step.technicalSheetId === grapesId)))
   assert.deepEqual((await db.appTechnicalSheetRecord.findUnique({ where: { id: grapesId } })).productionCenters, [])
   assert.equal(p.settings.enabled, false)

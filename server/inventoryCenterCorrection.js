@@ -25,8 +25,8 @@ async function correctInventoryStockCenter(prisma, inventoryId, body, auth) {
     await lockInventoryRow(tx, inventoryId)
     const inventory = await tx.appInventoryRecord.findUnique({ where: { id: inventoryId } })
     if (!inventory || inventory.companyId !== input.companyId || inventory.stockCenterId !== input.sourceCenterId ||
-        inventory.countedAt !== input.countedAt || !inventory.isClosed) {
-      fail('Inventario nao corresponde ao escopo esperado ou nao esta fechado.')
+        inventory.countedAt !== input.countedAt) {
+      fail('Inventario nao corresponde ao escopo esperado.')
     }
 
     const centers = await tx.appStockCenterRecord.findMany({
@@ -102,13 +102,13 @@ async function correctInventoryStockCenter(prisma, inventoryId, body, auth) {
       targetId: String(inventoryId),
       targetLabel: `Inventario ${inventoryId} - ${input.countedAt}`,
       summary: `Inventario ${inventoryId} movido de ${centers.find((center) => center.id === input.sourceCenterId).name} para ${centers.find((center) => center.id === input.targetCenterId).name}.`,
-      impactSummary: `${actualSessionIds.length} contagens e ${input.expectedCountTotal} itens realocados; saldos dos dois centros recalculados a partir do inventario.`,
+      impactSummary: `${actualSessionIds.length} sessoes e ${input.expectedCountTotal} itens realocados; ${inventory.isClosed ? 'saldos dos dois centros recalculados' : 'inventario aberto sem efeito imediato no saldo'}.`,
       severity: 'CRITICAL',
       result: 'SUCCESS',
       relatedCompanyIds: [],
       occurredAt: new Date().toISOString(),
       details: { source: 'SERVER', reason: 'Correcao administrativa de centro informado incorretamente',
-        inventoryId, companyId: input.companyId, countedAt: input.countedAt,
+        inventoryId, companyId: input.companyId, countedAt: input.countedAt, wasClosed: inventory.isClosed,
         sourceCenterId: input.sourceCenterId, targetCenterId: input.targetCenterId,
         sessionIds: actualSessionIds, countIds: counts.map((count) => count.id) },
     } })

@@ -1,7 +1,8 @@
 const { EPSILON, parseStockDecimal: decimal, buildInventoryLedger, isStockDateKey } = require('./inventoryLedger')
+const { isSimpleUnitConversion } = require('./compositionConversions')
 
 const ENGINE_VERSION = 'CASCADE_V1'
-const RULE_VERSION = 'CASCADE_V1.1_COMPOSITION_ONLY'
+const RULE_VERSION = 'CASCADE_V1.2_COMPOSITION_TEMPORAL'
 const unitNames = { G: 'GRAM', GR: 'GRAM', ML: 'MILLILITER', UN: 'UNIT' }
 function normalizeUnit(value) { return unitNames[String(value).toUpperCase()] ?? value }
 function sheetKey(sheet) { return `${sheet.kind}:${sheet.id}` }
@@ -58,7 +59,16 @@ function planSalesConsumption({ companyId, center, sheets, products, inventories
     let shortage = quantity
     if (!commercial) {
       const before = (ledger.at(demand.consumedAt).get(key) ?? 0) - (taken.get(key) ?? 0)
-      if (sheet && before < -EPSILON) return { reason: 'EXISTING_NEGATIVE', message: 'Preparo ja possui saldo negativo; regularize a divergencia.', path: nextPath }
+      const simpleConversion = isSimpleUnitConversion(sheet, (id) => resolveSheet(id)?.outputUnit ?? productById.get(id)?.controlUnit)
+      const laterProduction = sheet?.kind === 'PREPARO' && !generated.has(sheet.id) &&
+        (sheet.productionCenters ?? []).some((producer) => producer.stockCenterId === center.id) &&
+        ledger.events.some((event) => event.kind === 'MOVEMENT' && event.key === key &&
+          event.date > demand.consumedAt && event.location === 'ENTRADA DE PRODUCAO')
+      const coveredByLaterProduction = laterProduction &&
+        (ledger.current.get(key) ?? 0) - (taken.get(key) ?? 0) >= quantity - EPSILON
+      if (sheet && before < -EPSILON && !simpleConversion && !coveredByLaterProduction) {
+        return { reason: 'EXISTING_NEGATIVE', message: 'Preparo ja possui saldo negativo; regularize a divergencia.', path: nextPath }
+      }
       const available = sheet ? Math.max(0, Math.min(before, ledger.capacity(key, demand.consumedAt) - (taken.get(key) ?? 0))) : quantity
       const used = sheet ? Math.min(shortage, available) : quantity
       if (used > EPSILON) {
@@ -71,6 +81,16 @@ function planSalesConsumption({ companyId, center, sheets, products, inventories
       }
       shortage -= used
       if (shortage <= EPSILON) return null
+      if (coveredByLaterProduction) {
+        taken.set(key, (taken.get(key) ?? 0) + shortage)
+        allocations.push({ demandId: demand.id, sourceTechnicalSheetId: demand.sourceTechnicalSheetId,
+          sourceName: sheetById.get(demand.sourceTechnicalSheetId)?.name ?? `FICHA ${demand.sourceTechnicalSheetId}`,
+          productId, technicalSheetId: sheet.id, kind: sheet.kind, name: sheet.name,
+          key, quantity: shortage, unit, consumedAt: demand.consumedAt, balanceBefore: before - used,
+          balanceAfter: before - used - shortage, theoretical: nextPath.length > 1,
+          ruleVersion: RULE_VERSION, path: nextPath, coveredByLaterProduction: true })
+        return null
+      }
     }
     if (!sheet) return { reason: 'MISSING_ITEM', message: 'Composicao nao localizada.', path: nextPath }
     if (generated.has(sheet.id)) return { reason: 'GENERATED_OUTPUT', message: `Regularize a saida real de ${generated.get(sheet.id).name}; nao gerar nem consumir seus insumos novamente.`, path: nextPath }

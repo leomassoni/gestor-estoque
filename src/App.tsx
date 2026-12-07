@@ -190,6 +190,7 @@ import {
   getStockCenterSuggestedMinimumEntryBaseQuantity,
   getStockCenterAdoptedMinimumEntryBaseQuantity,
   buildInventoryAggregationKey,
+  countDistinctInventoryKeys,
   getRequisitionRequestUnitLabel,
   getStockCenterMinimumColumnValue,
   sortDistinctValues,
@@ -5317,12 +5318,9 @@ export default function App() {
               )
             })
 
-          const nextBalance = new Map<string, number>()
-          const relevantKeys = new Set<string>([...balanceByAggregation.keys(), ...countedQuantities.keys()])
-          relevantKeys.forEach((aggregationKey) => {
-            nextBalance.set(aggregationKey, countedQuantities.get(aggregationKey) ?? 0)
-          })
-          balanceByAggregation = nextBalance
+          balanceByAggregation = event.inventoryRecord.isPartial
+            ? new Map([...balanceByAggregation, ...countedQuantities])
+            : new Map(countedQuantities)
           centerSnapshots.set(event.countedAt, new Map(balanceByAggregation))
           latestDateByCenter.set(centerId, event.countedAt)
           return
@@ -22477,6 +22475,7 @@ export default function App() {
     remoteState: Awaited<ReturnType<typeof refreshAppInventoryRecordsFromApi>>,
   ): InventoryCloseState {
     const relatedCounts = remoteState.inventoryCounts.filter((record) => record.inventoryId === inventoryRecord.id)
+    const countedKeys = countDistinctInventoryKeys(relatedCounts)
     const sessions = remoteState.inventoryCountSessions
       .filter((sessionRecord) => sessionRecord.inventoryId === inventoryRecord.id)
       .map((sessionRecord) => ({
@@ -22508,6 +22507,9 @@ export default function App() {
       countedAt: inventoryRecord.countedAt,
       stockCenterName: inventoryStockCenterNameById.get(inventoryRecord.stockCenterId) ?? `CENTRO ${inventoryRecord.stockCenterId}`,
       refreshedAt: new Date().toISOString(),
+      isPartial: inventoryRecord.isPartial === true,
+      countedKeyCount: countedKeys.distinct,
+      repeatedKeyCount: countedKeys.repeated,
       sessions,
       openSessionActions,
     }
@@ -22566,6 +22568,10 @@ export default function App() {
           }
         : current,
     )
+  }
+
+  function updateInventoryCloseMode(isPartial: boolean) {
+    setInventoryCloseState((current) => current ? { ...current, isPartial } : current)
   }
 
   async function confirmCloseInventoryRecord() {
@@ -22652,6 +22658,7 @@ export default function App() {
     const inventoryToClose: InventoryRecord = {
       ...targetInventory,
       isClosed: true,
+      isPartial: inventoryCloseState.isPartial,
       closedAt: closedAtIso,
       closedByUserId: currentAppUser?.id ?? null,
       closedByUserName: currentAppUser?.fullName ?? 'Administrador do sistema',
@@ -53153,6 +53160,7 @@ function getRequisitionStockMovementConfig(line: RequisitionLineRecord) {
             isClosing={isClosingInventoryRecord}
             onCancel={() => setInventoryCloseState(null)}
             onConfirm={() => void confirmCloseInventoryRecord()}
+            onUpdateMode={updateInventoryCloseMode}
             onUpdateSessionAction={updateInventoryCloseSessionAction}
           />
         </LazyPanelBoundary>
@@ -57563,6 +57571,7 @@ function normalizeInventoryRecord(value: unknown): InventoryRecord | null {
     stockCenterId: record.stockCenterId,
     countedAt: record.countedAt,
     isClosed: record.isClosed,
+    isPartial: record.isPartial === true,
     startedAt: record.startedAt,
     startedByUserId: typeof record.startedByUserId === 'number' ? record.startedByUserId : null,
     startedByUserName: normalizeRegistrationText(record.startedByUserName),

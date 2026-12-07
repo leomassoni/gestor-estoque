@@ -13,6 +13,7 @@ type InventoryCloseReviewModalProps = {
   isClosing: boolean
   onCancel: () => void
   onConfirm: () => void
+  onUpdateMode: (isPartial: boolean) => void
   onUpdateSessionAction: (sessionId: number, action: InventoryCloseSessionAction) => void
 }
 
@@ -21,6 +22,7 @@ export function InventoryCloseReviewModal({
   isClosing,
   onCancel,
   onConfirm,
+  onUpdateMode,
   onUpdateSessionAction,
 }: InventoryCloseReviewModalProps) {
   return (
@@ -43,6 +45,24 @@ export function InventoryCloseReviewModal({
           Centro {closeState.stockCenterName} • Data {formatDateForDisplay(closeState.countedAt)}.
           O webapp recarregou as contagens do servidor em {formatTimeForDisplay(closeState.refreshedAt)}. As contagens fechadas entram na consolidacao. Para contagens abertas, escolha se elas devem ser fechadas e consolidadas ou descartadas.
         </p>
+
+        <fieldset className="inventory-close-mode">
+          <legend>Como esta contagem ajusta o saldo</legend>
+          <label className="checkbox-row">
+            <input type="radio" name="inventory-close-mode" checked={!closeState.isPartial}
+              onChange={() => onUpdateMode(false)} disabled={isClosing} />
+            <span>Inventario completo: itens nao contados passam a zero</span>
+          </label>
+          <label className="checkbox-row">
+            <input type="radio" name="inventory-close-mode" checked={closeState.isPartial}
+              onChange={() => onUpdateMode(true)} disabled={isClosing} />
+            <span>Conferencia parcial: apenas itens contados substituem seu saldo; demais saldos permanecem</span>
+          </label>
+          <p>{closeState.countedKeyCount} itens distintos na contagem; {closeState.repeatedKeyCount} aparecem em mais de um registro e serao somados.</p>
+          {closeState.isPartial && closeState.sessions.some((session) => !session.isClosed) ? (
+            <p>Finalize todas as sessoes de contagem antes de fechar esta conferencia parcial.</p>
+          ) : null}
+        </fieldset>
 
         <div className="inventory-close-summary-grid">
           <div className="summary-metric-card">
@@ -129,7 +149,8 @@ export function InventoryCloseReviewModal({
           <button className="ghost-button" type="button" onClick={onCancel} disabled={isClosing}>
             Cancelar
           </button>
-          <button className="warning-button" type="button" onClick={onConfirm} disabled={isClosing}>
+          <button className="warning-button" type="button" onClick={onConfirm}
+            disabled={isClosing || (closeState.isPartial && closeState.sessions.some((session) => !session.isClosed))}>
             {isClosing ? 'Finalizando...' : 'Finalizar inventario'}
           </button>
         </div>

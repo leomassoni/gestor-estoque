@@ -740,6 +740,7 @@ model AppInventoryRecord {
   stockCenterId               Int
   countedAt                   String
   isClosed                    Boolean  @default(false)
+  isPartial                   Boolean  @default(false)
   startedAt                   String
   startedByUserId             Int?
   startedByUserName           String

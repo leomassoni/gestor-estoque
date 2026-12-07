@@ -40,7 +40,7 @@ function buildInventoryLedger({ inventories, sessions, counts }) {
       quantities.set(key, (quantities.get(key) ?? 0) + (parseStockDecimal(record.totalCountedQuantity) ?? 0))
     }
     return { kind: 'INVENTORY', date: inventory.countedAt, timestamp: inventory.startedAt || inventory.closedAt,
-      id: inventory.id, quantities }
+      id: inventory.id, isPartial: inventory.isPartial === true, quantities }
   })
   for (const record of counts) {
     const sign = movementSign(record.storageLocation)
@@ -55,7 +55,8 @@ function buildInventoryLedger({ inventories, sessions, counts }) {
   const snapshots = new Map()
   let balances = new Map()
   for (const [index, event] of events.entries()) {
-    if (event.kind === 'INVENTORY') balances = new Map(event.quantities)
+    if (event.kind === 'INVENTORY') balances = event.isPartial
+      ? new Map([...balances, ...event.quantities]) : new Map(event.quantities)
     else balances.set(event.key, (balances.get(event.key) ?? 0) + event.quantity)
     if (events[index + 1]?.date !== event.date) snapshots.set(event.date, new Map(balances))
   }

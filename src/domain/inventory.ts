@@ -720,6 +720,21 @@ export function buildInventoryAggregationKey(target: {
   return `VENDA:${target.technicalSheetId ?? ''}`
 }
 
+export function countDistinctInventoryKeys(records: InventoryCountRecord[]) {
+  const frequencies = new Map<string, number>()
+  for (const record of records) {
+    if (isOperationalInventoryMovementLocation(record.storageLocation)) continue
+    const key = buildInventoryAggregationKey({
+      kind: record.technicalSheetKind === 'VENDA' ? 'PREPARO' : record.technicalSheetKind,
+      technicalSheetId: record.technicalSheetId,
+      productId: record.productId,
+      serviceItemId: record.serviceItemId,
+    })
+    frequencies.set(key, (frequencies.get(key) ?? 0) + 1)
+  }
+  return { distinct: frequencies.size, repeated: [...frequencies.values()].filter((count) => count > 1).length }
+}
+
 export function getRequisitionRequestUnitLabel(row: StockCenterMinimumRow) {
   if (row.kind === 'PREPARO' || row.kind === 'PRODUTO_INTERNO') {
     return `${formatDecimal(row.baseQuantity)} ${formatControlUnitShort(row.baseUnit)}`

@@ -741,6 +741,7 @@ export type InventoryRecord = {
   stockCenterId: number
   countedAt: string
   isClosed: boolean
+  isPartial?: boolean
   startedAt: string
   startedByUserId: number | null
   startedByUserName: string
@@ -1657,6 +1658,9 @@ export type InventoryCloseState = {
   countedAt: string
   stockCenterName: string
   refreshedAt: string
+  isPartial: boolean
+  countedKeyCount: number
+  repeatedKeyCount: number
   sessions: InventoryCloseSessionReview[]
   openSessionActions: Record<number, InventoryCloseSessionAction>
 }

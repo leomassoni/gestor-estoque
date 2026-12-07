@@ -316,6 +316,42 @@ try {
   assert.equal(await db.appAuditLogRecord.count({ where: { companyId: 999,
     actionKey: 'CANCEL_MANUAL_PRODUCTION_REQUEST' } }), 4)
   console.log('PASS cancelamento manual atomico, dependencia orfa, permissao, auditoria e estoque preservado')
+
+  const baseBitter = { id: 'TESTE-BASE-BITTER', companyId: 999, ownerCompanyId: 999,
+    companyProductId: '', name: 'BITTER BASE TESTE', controlUnit: 'MILLILITER', family: '', subfamily: '',
+    sectors: [], alcoholPercentage: '', densitySampleVolume: '', densitySampleWeight: '',
+    ignoreStock: false, excludeFromExecutionYield: false, isActive: true, technicalSheetId: null, packages: [] }
+  await db.appProductRecord.upsert({ where: { id: baseBitter.id }, update: baseBitter, create: baseBitter })
+  const source = await db.appTechnicalSheetRecord.findUnique({ where: { id: 999 } })
+  const { createdAt: _createdAt, updatedAt: _updatedAt, ...sheetTemplate } = source
+  await db.appTechnicalSheetRecord.upsert({ where: { id: 1000 }, update: {}, create: {
+    ...sheetTemplate, id: 1000, productId: 'TESTE-DASH-BITTER', name: 'DASH BITTER TESTE',
+    outputQuantity: '1', outputUnit: 'UNIT', yieldDifferenceDestination: '',
+    yieldDifferenceByproductTechnicalSheetId: null, productionCenters: [],
+    ingredients: [{ id: 1, isActive: true, productId: baseBitter.id, quantity: '0,92' }],
+    garnishIngredients: [],
+  } })
+  await db.appTechnicalSheetRecord.upsert({ where: { id: 1001 }, update: {}, create: {
+    ...sheetTemplate, id: 1001, productId: 'TESTE-PRE-BATCH', name: 'PRE-BATCH TESTE',
+    yieldDifferenceDestination: '', yieldDifferenceByproductTechnicalSheetId: null,
+    productionCenters: [{ stockCenterId: 999 }],
+    ingredients: [{ id: 1, isActive: true, productId: 'TESTE-DASH-BITTER', quantity: '2' }],
+    garnishIngredients: [],
+  } })
+  const conversionDraft = { ...makeDraft(), sheetId: 1001 }
+  const converted = await request('production-transitions/start', {
+    draft: conversionDraft, session: makeSession(conversionDraft.startedAt), records: [{
+      ...makeRecord('-2'), technicalSheetId: 1000, technicalSheetKind: 'PREPARO', productId: '',
+      technicalSheetName: 'DASH BITTER TESTE', totalCountedUnit: 'UNIT',
+    }],
+  })
+  assert.equal(converted.status, 200, JSON.stringify(converted.data))
+  assert.equal(converted.data.movement.records.length, 1)
+  assert.equal(converted.data.movement.records[0].productId, baseBitter.id)
+  assert.equal(converted.data.movement.records[0].technicalSheetId, null)
+  assert.equal(converted.data.movement.records[0].totalCountedQuantity, '-1,84')
+  assert.equal((await request('production-transitions/cancel', { draft: converted.data.draft })).status, 200)
+  console.log('PASS producao pela API converte 2 dashes sem saldo em 1,84 ML do insumo-base e estorna sem duplicar')
   console.log('ALL PRODUCTION REGRESSION CHECKS PASSED')
 } finally {
   await db.$disconnect()
